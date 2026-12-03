@@ -10,3 +10,4 @@ Route::get('/reports/agents', [ReportsAnalyticsController::class, 'agents'])->na
 Route::get('/reports/categories', [ReportsAnalyticsController::class, 'categories'])->name('api.reports.categories');
 Route::get('/reports/csat', [ReportsAnalyticsController::class, 'csat'])->name('api.reports.csat');
 Route::get('/reports/export', [ReportsAnalyticsController::class, 'export'])->name('api.reports.export');
+Route::post('/reports/cross-check', [ReportsAnalyticsController::class, 'crossCheck'])->name('api.reports.cross-check');

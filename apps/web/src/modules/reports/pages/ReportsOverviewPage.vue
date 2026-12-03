@@ -15,7 +15,7 @@
       </div>
 
       <!-- Barra de Filtros de Período y Exportación -->
-      <div class="col-12 col-md-auto row items-center q-gutter-sm">
+      <div v-if="activeTab !== 'cross-check'" class="col-12 col-md-auto row items-center q-gutter-sm">
         <!-- Selector de Presets de Fecha -->
         <q-btn-toggle
           v-model="selectedPreset"
@@ -138,6 +138,15 @@
       >
         <q-icon name="sym_r_star" size="18px" />
         <span>Satisfacción del Cliente (Estrellas ⭐)</span>
+      </button>
+
+      <button
+        class="xf-subnav-btn"
+        :class="{ 'xf-subnav-btn--active': activeTab === 'cross-check' }"
+        @click="activeTab = 'cross-check'"
+      >
+        <q-icon name="sym_r_fact_check" size="18px" />
+        <span>Cotejo Excel vs CRM</span>
       </button>
     </div>
 
@@ -657,6 +666,13 @@
         </div>
       </div>
     </div>
+    <!-- ======================================================== -->
+    <!-- PESTAÑA 5: COTEJO EXCEL VS CRM                           -->
+    <!-- ======================================================== -->
+    <ExcelCrossCheckTab
+      v-else-if="activeTab === 'cross-check'"
+      :organization-name="organizationName"
+    />
   </div>
 </template>
 
@@ -670,6 +686,8 @@ import {
   getExportUrl,
 } from '../api/reports.api'
 import { useAppNotify } from '@/shared/composables/useAppNotify'
+import { useAuthStore } from '@/modules/auth/stores/auth.store'
+import ExcelCrossCheckTab from '../components/ExcelCrossCheckTab.vue'
 import { exportReportToPdf } from '../utils/exportReportPdf'
 import type {
   AgentReportItem,
@@ -681,8 +699,10 @@ import type {
 } from '../types/report.types'
 
 const notify = useAppNotify()
+const authStore = useAuthStore()
+const organizationName = computed(() => authStore.user?.current_organization?.name || 'UNITEPC')
 
-const activeTab = ref<'general' | 'agents' | 'categories' | 'csat'>('general')
+const activeTab = ref<'general' | 'agents' | 'categories' | 'csat' | 'cross-check'>('general')
 const selectedPreset = ref<'today' | '7d' | '30d' | 'all' | 'custom'>('30d')
 const isExporting = ref(false)
 const isExportingPdf = ref(false)
@@ -895,6 +915,7 @@ function handleExportCsv() {
 }
 
 function handleExportPdf() {
+  if (activeTab.value === 'cross-check') return
   isExportingPdf.value = true
   try {
     const presetLabels: Record<string, string> = {
@@ -908,7 +929,7 @@ function handleExportPdf() {
 
     exportReportToPdf({
       activeTab: activeTab.value,
-      organizationName: 'Universidad UNITEPC',
+      organizationName: organizationName.value,
       dateRangeText,
       generalKpis,
       timeMetrics,

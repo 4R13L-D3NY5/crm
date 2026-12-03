@@ -4,6 +4,8 @@ import type {
   CategoryReportData,
   CsatReportData,
   DashboardReport,
+  ExcelCrossCheckRequestRow,
+  ExcelCrossCheckResponse,
 } from '../types/report.types'
 
 export async function getDashboardReport(): Promise<DashboardReport> {
@@ -52,4 +54,9 @@ export function getExportUrl(type: 'agents' | 'categories' | 'analytics', params
   if (params?.start_date) searchParams.set('start_date', params.start_date)
   if (params?.end_date) searchParams.set('end_date', params.end_date)
   return `${base}?${searchParams.toString()}`
+}
+
+export async function crossCheckExcelReport(rows: ExcelCrossCheckRequestRow[]): Promise<ExcelCrossCheckResponse> {
+  const response = await http.post<{ data: ExcelCrossCheckResponse }>('/reports/cross-check', { rows })
+  return response.data.data
 }

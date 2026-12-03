@@ -170,3 +170,50 @@ export interface CsatReportData {
   }
 }
 
+// ==========================================
+// Tipos para Cotejo de Excel vs CRM
+// ==========================================
+export interface ExcelCrossCheckRequestRow {
+  row_index: number
+  phone: string | null
+  name: string | null
+}
+
+export interface ExcelCrossCheckConversation {
+  id: string
+  channel: string
+  line_name: string
+  status: string
+  inbound_msgs: number
+  outbound_msgs: number
+  last_message_at: string | null
+}
+
+export interface ExcelCrossCheckResultItem {
+  row_index: number
+  matched: boolean
+  match_type: 'phone' | 'name' | null
+  crm_contact_id: string | null
+  crm_contact_name: string | null
+  crm_phone: string | null
+  primary_channel: string | null
+  primary_line: string | null
+  inbound_msgs: number
+  outbound_msgs: number
+  last_message_at: string | null
+  conversations: ExcelCrossCheckConversation[]
+}
+
+export interface ExcelCrossCheckResponse {
+  summary: {
+    total: number
+    matched: number
+    unmatched: number
+    matched_pct: number
+    unmatched_pct: number
+    line_breakdown: Record<string, number>
+    channel_breakdown: Record<string, number>
+  }
+  results: ExcelCrossCheckResultItem[]
+}
+

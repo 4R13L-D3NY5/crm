@@ -684,4 +684,237 @@ class ReportsAnalyticsController extends Controller
 
         return $m > 0 ? "{$m}m {$s}s" : "{$s}s";
     }
+
+    /**
+     * Coteja una lista de registros (ej. Excel de inscritos) contra los contactos y conversaciones del CRM.
+     */
+    public function crossCheck(Request $request): JsonResponse
+    {
+        $organization = $request->user()->currentOrganization;
+
+        $validated = $request->validate([
+            'rows' => ['required', 'array', 'min:1', 'max:2000'],
+            'rows.*.row_index' => ['required', 'integer', 'min:0'],
+            'rows.*.phone' => ['nullable', 'string', 'max:100'],
+            'rows.*.name' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $contacts = Contact::query()
+            ->where('organization_id', $organization->id)
+            ->select(['id', 'first_name', 'last_name', 'phone'])
+            ->get();
+
+        $byPhone = [];
+        $searchableContacts = [];
+
+        foreach ($contacts as $contact) {
+            $phoneKey = $this->normalizePhoneKey($contact->phone);
+            if ($phoneKey !== '') {
+                $byPhone[$phoneKey] ??= [];
+                $byPhone[$phoneKey][] = $contact;
+            }
+
+            $fullName = trim(($contact->first_name ?? '') . ' ' . ($contact->last_name ?? ''));
+            $normName = $this->normalizePersonName($fullName);
+            if ($normName !== '') {
+                $tokens = array_values(array_filter(explode(' ', $normName), fn ($t) => strlen($t) >= 2));
+                $searchableContacts[] = [
+                    'contact' => $contact,
+                    'full_name' => $fullName,
+                    'tokens' => $tokens,
+                    'compact' => str_replace(' ', '', $normName),
+                ];
+            }
+        }
+
+        $matchedItems = [];
+        $matchedContactIds = [];
+
+        foreach ($validated['rows'] as $row) {
+            $phoneKey = $this->normalizePhoneKey($row['phone'] ?? null);
+            $matchedContact = null;
+            $matchType = null;
+
+            if ($phoneKey !== '' && isset($byPhone[$phoneKey])) {
+                $matchedContact = $byPhone[$phoneKey][0];
+                $matchType = 'phone';
+            } elseif (!empty($row['name'])) {
+                $normQuery = $this->normalizePersonName($row['name']);
+                $queryTokens = array_values(array_filter(explode(' ', $normQuery), fn ($t) => strlen($t) >= 3));
+
+                if (count($queryTokens) >= 2) {
+                    foreach ($searchableContacts as $entry) {
+                        $common = array_intersect($queryTokens, $entry['tokens']);
+                        if (count($common) >= 2) {
+                            $matchedContact = $entry['contact'];
+                            $matchType = 'name';
+                            break;
+                        }
+
+                        // Fallback para nombres concatenados sin espacios (ej. "alanessamuelvillca")
+                        $substrHits = 0;
+                        foreach ($queryTokens as $qt) {
+                            if (str_contains($entry['compact'], $qt)) {
+                                $substrHits++;
+                            }
+                        }
+                        if ($substrHits >= 2) {
+                            $matchedContact = $entry['contact'];
+                            $matchType = 'name';
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if ($matchedContact) {
+                $matchedContactIds[$matchedContact->id] = true;
+            }
+
+            $matchedItems[] = [
+                'row_index' => (int) $row['row_index'],
+                'contact' => $matchedContact,
+                'match_type' => $matchType,
+            ];
+        }
+
+        $convsByContact = [];
+        if (!empty($matchedContactIds)) {
+            $contactIds = array_keys($matchedContactIds);
+
+            $convRows = Conversation::query()
+                ->where('conversations.organization_id', $organization->id)
+                ->whereIn('conversations.contact_id', $contactIds)
+                ->leftJoin('whatsapp_accounts as wa', 'wa.id', '=', 'conversations.whatsapp_account_id')
+                ->leftJoin('messages as m', 'm.conversation_id', '=', 'conversations.id')
+                ->groupBy(
+                    'conversations.id',
+                    'conversations.contact_id',
+                    'conversations.channel',
+                    'conversations.status',
+                    'conversations.last_message_at',
+                    'conversations.created_at',
+                    'wa.name'
+                )
+                ->select([
+                    'conversations.id',
+                    'conversations.contact_id',
+                    'conversations.channel',
+                    'conversations.status',
+                    'conversations.last_message_at',
+                    'conversations.created_at',
+                    DB::raw('COALESCE(wa.name, conversations.channel) as line_name'),
+                    DB::raw("COUNT(CASE WHEN m.direction = 'inbound' THEN 1 END) as inbound_msgs"),
+                    DB::raw("COUNT(CASE WHEN m.direction = 'outbound' THEN 1 END) as outbound_msgs"),
+                ])
+                ->orderByDesc('conversations.last_message_at')
+                ->get();
+
+            foreach ($convRows as $cv) {
+                $convsByContact[$cv->contact_id][] = [
+                    'id' => $cv->id,
+                    'channel' => $cv->channel,
+                    'line_name' => $cv->line_name,
+                    'status' => $cv->status,
+                    'inbound_msgs' => (int) $cv->inbound_msgs,
+                    'outbound_msgs' => (int) $cv->outbound_msgs,
+                    'last_message_at' => $cv->last_message_at
+                        ? Carbon::parse($cv->last_message_at)->toDateString()
+                        : Carbon::parse($cv->created_at)->toDateString(),
+                ];
+            }
+        }
+
+        $results = [];
+        $matchedCount = 0;
+        $lineBreakdown = [];
+        $channelBreakdown = [];
+
+        foreach ($matchedItems as $item) {
+            $contact = $item['contact'];
+            $convs = $contact ? ($convsByContact[$contact->id] ?? []) : [];
+            $isMatched = $contact !== null;
+
+            if ($isMatched) {
+                $matchedCount++;
+            }
+
+            $primaryConv = $convs[0] ?? null;
+            $primaryLine = $primaryConv['line_name'] ?? ($isMatched ? 'Sin conversación' : null);
+            $primaryChannel = $primaryConv['channel'] ?? null;
+
+            if ($isMatched && $primaryLine) {
+                $lineBreakdown[$primaryLine] = ($lineBreakdown[$primaryLine] ?? 0) + 1;
+            }
+            if ($isMatched && $primaryChannel) {
+                $channelBreakdown[$primaryChannel] = ($channelBreakdown[$primaryChannel] ?? 0) + 1;
+            }
+
+            $inboundTotal = array_sum(array_column($convs, 'inbound_msgs'));
+            $outboundTotal = array_sum(array_column($convs, 'outbound_msgs'));
+
+            $results[] = [
+                'row_index' => $item['row_index'],
+                'matched' => $isMatched,
+                'match_type' => $item['match_type'],
+                'crm_contact_id' => $contact?->id,
+                'crm_contact_name' => $contact ? trim(($contact->first_name ?? '') . ' ' . ($contact->last_name ?? '')) : null,
+                'crm_phone' => $contact?->phone,
+                'primary_channel' => $primaryChannel,
+                'primary_line' => $primaryLine,
+                'inbound_msgs' => $inboundTotal,
+                'outbound_msgs' => $outboundTotal,
+                'last_message_at' => $primaryConv['last_message_at'] ?? null,
+                'conversations' => $convs,
+            ];
+        }
+
+        $total = count($results);
+        $unmatchedCount = $total - $matchedCount;
+
+        return response()->json([
+            'data' => [
+                'summary' => [
+                    'total' => $total,
+                    'matched' => $matchedCount,
+                    'unmatched' => $unmatchedCount,
+                    'matched_pct' => $total > 0 ? round(($matchedCount / $total) * 100, 1) : 0.0,
+                    'unmatched_pct' => $total > 0 ? round(($unmatchedCount / $total) * 100, 1) : 0.0,
+                    'line_breakdown' => $lineBreakdown,
+                    'channel_breakdown' => $channelBreakdown,
+                ],
+                'results' => $results,
+            ],
+        ]);
+    }
+
+    private function normalizePhoneKey(?string $phone): string
+    {
+        if (!$phone) {
+            return '';
+        }
+
+        $digits = preg_replace('/\D+/', '', $phone) ?? '';
+        if (strlen($digits) < 7) {
+            return '';
+        }
+
+        return strlen($digits) > 8 ? substr($digits, -8) : $digits;
+    }
+
+    private function normalizePersonName(?string $name): string
+    {
+        if (!$name) {
+            return '';
+        }
+
+        $upper = mb_strtoupper($name, 'UTF-8');
+        $upper = strtr($upper, [
+            'Á' => 'A', 'É' => 'E', 'Í' => 'I', 'Ó' => 'O', 'Ú' => 'U', 'Ü' => 'U', 'Ñ' => 'N',
+            'á' => 'A', 'é' => 'E', 'í' => 'I', 'ó' => 'O', 'ú' => 'U', 'ü' => 'U', 'ñ' => 'N',
+        ]);
+        $clean = preg_replace('/[^A-Z0-9 ]+/u', ' ', $upper) ?? '';
+
+        return trim((string) preg_replace('/\s+/', ' ', $clean));
+    }
 }

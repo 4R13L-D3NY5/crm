@@ -397,3 +397,190 @@ export function exportReportToPdf(payload: ReportPdfPayload): void {
   const cleanFileName = `Reporte_${payload.activeTab}_${now.toISOString().split('T')[0]}.pdf`
   doc.save(cleanFileName)
 }
+
+export interface CrossCheckPdfRow {
+  index: number
+  name: string
+  phone: string
+  extra: string
+  matched: boolean
+  matchType: 'phone' | 'name' | null
+  crmPhone: string | null
+  primaryLine: string | null
+  inboundMsgs: number
+  outboundMsgs: number
+  lastMessageAt: string | null
+}
+
+export interface CrossCheckPdfPayload {
+  organizationName: string
+  sourceFileName: string
+  summary: {
+    total: number
+    matched: number
+    unmatched: number
+    matched_pct: number
+    unmatched_pct: number
+    line_breakdown: Record<string, number>
+  }
+  rows: CrossCheckPdfRow[]
+}
+
+export function exportCrossCheckToPdf(payload: CrossCheckPdfPayload): void {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  })
+
+  const pageWidth = doc.internal.pageSize.getWidth()
+  const pageHeight = doc.internal.pageSize.getHeight()
+  const primaryColor: [number, number, number] = [13, 148, 136]
+  const darkColor: [number, number, number] = [15, 23, 42]
+  const greyColor: [number, number, number] = [100, 116, 139]
+
+  const now = new Date()
+  const generatedAt = now.toLocaleString('es-BO', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+
+  doc.setFillColor(...primaryColor)
+  doc.rect(0, 0, pageWidth, 6, 'F')
+
+  doc.setFillColor(248, 250, 252)
+  doc.rect(0, 6, pageWidth, 28, 'F')
+  doc.setDrawColor(226, 232, 240)
+  doc.line(0, 34, pageWidth, 34)
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(14)
+  doc.setTextColor(...darkColor)
+  doc.text(`${payload.organizationName || 'CRM'} — Cotejo de Lista vs CRM`, 14, 17)
+
+  doc.setFontSize(8.5)
+  doc.setFont('helvetica', 'normal')
+  doc.setTextColor(...greyColor)
+  doc.text(`Archivo origen: ${payload.sourceFileName}  |  Generado: ${generatedAt}`, 14, 25)
+
+  const lineSummary = Object.entries(payload.summary.line_breakdown || {})
+    .map(([line, count]) => `${count} ${line}`)
+    .join(' / ') || 'Sin líneas'
+
+  autoTable(doc, {
+    startY: 39,
+    head: [['Total Lista', 'Con Contacto en CRM', 'Sin Registro en CRM', 'Distribución por Línea']],
+    body: [[
+      String(payload.summary.total),
+      `${payload.summary.matched} (${payload.summary.matched_pct}%)`,
+      `${payload.summary.unmatched} (${payload.summary.unmatched_pct}%)`,
+      lineSummary,
+    ]],
+    theme: 'grid',
+    headStyles: { fillColor: darkColor, textColor: 255, fontStyle: 'bold', fontSize: 8, halign: 'center' },
+    bodyStyles: { fillColor: [241, 245, 249], textColor: darkColor, fontStyle: 'bold', fontSize: 9, halign: 'center' },
+    margin: { left: 14, right: 14 },
+  })
+
+  const matchedRows = payload.rows.filter(r => r.matched)
+  const unmatchedRows = payload.rows.filter(r => !r.matched)
+
+  let currentY = (doc as any).lastAutoTable.finalY + 8
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(10.5)
+  doc.setTextColor(...darkColor)
+  doc.text(`1. Registros con contacto verificado en CRM (${matchedRows.length})`, 14, currentY)
+
+  autoTable(doc, {
+    startY: currentY + 3,
+    head: [['#', 'Nombre / Referencia', 'Celular', 'Detalle Extra', 'Línea CRM', 'Msjs (E/S)', 'Último Msj']],
+    body: matchedRows.length > 0
+      ? matchedRows.map((r, idx) => [
+          String(idx + 1),
+          r.matchType === 'name' ? `${r.name || 'Sin nombre'} *` : (r.name || 'Sin nombre'),
+          r.matchType === 'name' && r.crmPhone ? `${r.crmPhone}*` : (r.phone || r.crmPhone || '-'),
+          r.extra || '-',
+          r.primaryLine || '-',
+          `${r.inboundMsgs} / ${r.outboundMsgs}`,
+          r.lastMessageAt || '-',
+        ])
+      : [['-', 'Sin coincidencias encontradas', '-', '-', '-', '-', '-']],
+    theme: 'striped',
+    headStyles: { fillColor: [4, 120, 87], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+    styles: { fontSize: 7.2, cellPadding: 2.2, textColor: darkColor },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 8 },
+      2: { halign: 'center', cellWidth: 22 },
+      5: { halign: 'center', cellWidth: 18 },
+      6: { halign: 'center', cellWidth: 21 },
+    },
+    margin: { left: 14, right: 14 },
+  })
+
+  currentY = (doc as any).lastAutoTable.finalY + 8
+  if (currentY > pageHeight - 35) {
+    doc.addPage()
+    currentY = 16
+  }
+
+  doc.setFont('helvetica', 'bold')
+  doc.setFontSize(10.5)
+  doc.setTextColor(...darkColor)
+  doc.text(`2. Registros sin coincidencia en CRM (${unmatchedRows.length})`, 14, currentY)
+
+  autoTable(doc, {
+    startY: currentY + 3,
+    head: [['#', 'Nombre / Referencia', 'Celular', 'Detalle Extra', 'Observación']],
+    body: unmatchedRows.length > 0
+      ? unmatchedRows.map((r, idx) => [
+          String(idx + 1),
+          r.name || 'Sin nombre',
+          r.phone || '-',
+          r.extra || '-',
+          'No registrado por celular ni nombre',
+        ])
+      : [['-', 'Todos los registros tuvieron contacto en el CRM', '-', '-', '-']],
+    theme: 'striped',
+    headStyles: { fillColor: [185, 28, 28], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
+    styles: { fontSize: 7.2, cellPadding: 2.2, textColor: darkColor },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 8 },
+      2: { halign: 'center', cellWidth: 24 },
+    },
+    margin: { left: 14, right: 14 },
+  })
+
+  const afterT2Y = (doc as any).lastAutoTable.finalY + 5
+  if (afterT2Y < pageHeight - 20) {
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(7.2)
+    doc.setTextColor(...greyColor)
+    doc.text(
+      '* Coincidencia secundaria por nombre completo (el usuario escribió desde otro número distinto al de la lista).',
+      14,
+      afterT2Y,
+    )
+  }
+
+  const pageCount = doc.getNumberOfPages()
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i)
+    doc.setDrawColor(226, 232, 240)
+    doc.line(14, pageHeight - 12, pageWidth - 14, pageHeight - 12)
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(7.5)
+    doc.setTextColor(...greyColor)
+    doc.text(
+      'Documento institucional generado automáticamente por XpertiFlow CRM V2',
+      14,
+      pageHeight - 7,
+    )
+    doc.text(`Página ${i} de ${pageCount}`, pageWidth - 14, pageHeight - 7, { align: 'right' })
+  }
+
+  doc.save(`Cotejo_CRM_${now.toISOString().split('T')[0]}.pdf`)
+}
