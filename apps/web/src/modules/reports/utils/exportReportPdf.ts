@@ -426,6 +426,27 @@ export interface CrossCheckPdfPayload {
   rows: CrossCheckPdfRow[]
 }
 
+/**
+ * Normaliza caracteres Unicode estilizados (ej. negrita/cursiva matemática de WhatsApp)
+ * y elimina emojis no soportados por la fuente Helvetica estándar de jsPDF.
+ */
+function sanitizePdfText(text: string | null | undefined): string {
+  if (!text) return ''
+  return text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, (diacritic, offset, str) => {
+      const prev = offset > 0 ? str[offset - 1] : ''
+      if (/[aeiounAEIOUN]/.test(prev) && (diacritic === '\u0301' || diacritic === '\u0303' || diacritic === '\u0308')) {
+        return diacritic
+      }
+      return ''
+    })
+    .normalize('NFC')
+    .replace(/[^\x20-\x7E\xA0-\xFF]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export function exportCrossCheckToPdf(payload: CrossCheckPdfPayload): void {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -499,15 +520,20 @@ export function exportCrossCheckToPdf(payload: CrossCheckPdfPayload): void {
     startY: currentY + 3,
     head: [['#', 'Nombre / Referencia', 'Celular', 'Detalle Extra', 'Línea CRM', 'Msjs (E/S)', 'Último Msj']],
     body: matchedRows.length > 0
-      ? matchedRows.map((r, idx) => [
-          String(idx + 1),
-          r.matchType === 'name' ? `${r.name || 'Sin nombre'} *` : (r.name || 'Sin nombre'),
-          r.matchType === 'name' && r.crmPhone ? `${r.crmPhone}*` : (r.phone || r.crmPhone || '-'),
-          r.extra || '-',
-          r.primaryLine || '-',
-          `${r.inboundMsgs} / ${r.outboundMsgs}`,
-          r.lastMessageAt || '-',
-        ])
+      ? matchedRows.map((r, idx) => {
+          const cleanName = sanitizePdfText(r.name) || 'Sin nombre'
+          const cleanExtra = sanitizePdfText(r.extra) || '-'
+          const cleanLine = sanitizePdfText(r.primaryLine) || '-'
+          return [
+            String(idx + 1),
+            r.matchType === 'name' ? `${cleanName} *` : cleanName,
+            r.matchType === 'name' && r.crmPhone ? `${r.crmPhone}*` : (r.phone || r.crmPhone || '-'),
+            cleanExtra,
+            cleanLine,
+            `${r.inboundMsgs} / ${r.outboundMsgs}`,
+            r.lastMessageAt || '-',
+          ]
+        })
       : [['-', 'Sin coincidencias encontradas', '-', '-', '-', '-', '-']],
     theme: 'striped',
     headStyles: { fillColor: [4, 120, 87], textColor: 255, fontStyle: 'bold', fontSize: 7.5 },
@@ -538,9 +564,9 @@ export function exportCrossCheckToPdf(payload: CrossCheckPdfPayload): void {
     body: unmatchedRows.length > 0
       ? unmatchedRows.map((r, idx) => [
           String(idx + 1),
-          r.name || 'Sin nombre',
-          r.phone || '-',
-          r.extra || '-',
+          sanitizePdfText(r.name) || 'Sin nombre',
+          sanitizePdfText(r.phone) || '-',
+          sanitizePdfText(r.extra) || '-',
           'No registrado por celular ni nombre',
         ])
       : [['-', 'Todos los registros tuvieron contacto en el CRM', '-', '-', '-']],

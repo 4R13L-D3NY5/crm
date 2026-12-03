@@ -125,6 +125,11 @@
           </div>
         </template>
       </div>
+
+      <div v-if="sheetNames.length > 0 && !nameColumn" class="text-caption text-amber-4 q-mt-sm row items-center q-gutter-x-xs">
+        <q-icon name="sym_r_info" size="16px" />
+        <span>Tip: Selecciona también la <b>Columna Nombre</b> para que el reporte muestre los nombres reales de tu Excel y detecte contactos que escribieron desde otro número.</span>
+      </div>
     </q-card>
 
     <!-- Resultados del Cotejo -->
